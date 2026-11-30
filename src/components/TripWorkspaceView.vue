@@ -348,9 +348,7 @@ defineExpose({
               </div>
             </details>
             <div id="map-tools" class="map-tools mapboxgl-ctrl mapboxgl-ctrl-group">
-              <button id="fit" aria-label="Fit trip" title="Fit trip">
-                <i class="bi bi-arrows-fullscreen" aria-hidden="true"></i></button
-              ><button id="key-open" aria-label="Map key" title="Map key">
+              <button id="key-open" aria-label="Map key" title="Map key">
                 <i class="bi bi-info-lg" aria-hidden="true"></i>
               </button>
             </div>
@@ -591,25 +589,44 @@ defineExpose({
       <p class="small">
         Blue pins are report checklists; nearby pins cluster into a numbered blue circle. Historical
         EBD locations use green for hotspots and ochre for personal locations; size indicates
-        checklist count. Species reporting rates use their own orange scale.
+        checklist count.
+      </p>
+      <div class="key-types species-key">
+        <span><span class="rate-swatch rate-absent"></span> Not recorded</span
+        ><span><span class="rate-swatch rate-unknown"></span> Only incomplete lists</span
+        ><span><span class="rate-swatch rate-scale"></span> Recorded · low → high rate</span>
+      </div>
+      <p class="small">
+        Species reporting rates: grey means the species was not recorded, colour means it was; size
+        indicates checklist count.
       </p>
       <button id="key-close" class="primary">Done</button>
     </dialog>
     <dialog id="cluster-dialog">
       <h2>Species reporting-rate map</h2>
-      <p class="small">Historical EBD locations, grouped by distance.</p>
-      <label for="cluster-species">Species</label
-      ><select id="cluster-species"></select>
+      <p class="small">Historical EBD locations from your export.</p>
+      <label for="cluster-species">Species</label>
+      <div class="species-picker">
+        <input
+          id="cluster-species"
+          type="search"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded="false"
+          aria-controls="cluster-species-options"
+          autocomplete="off"
+          placeholder="Search a species"
+        />
+        <div
+          id="cluster-species-options"
+          class="species-picker-options"
+          role="listbox"
+          aria-label="Species"
+          hidden
+        ></div>
+      </div>
       <div class="form-grid">
         <label
-          >Clustering distance · km<input
-            id="cluster-distance"
-            type="number"
-            min="0.01"
-            max="10"
-            step="0.1"
-            value="1" /></label
-        ><label
           >Minimum checklists per location<input
             id="cluster-minimum"
             type="number"
@@ -618,7 +635,32 @@ defineExpose({
             value="5"
         /></label>
       </div>
-      <p id="cluster-progress" role="status">Uses your historical EBD export.</p>
+      <label class="switch-row"
+        ><input id="cluster-enabled" type="checkbox" role="switch" /> Group nearby locations</label
+      >
+      <div id="cluster-options" class="form-grid">
+        <label
+          >Grouping distance · km<input
+            id="cluster-distance"
+            type="number"
+            min="0.01"
+            max="10"
+            step="0.1"
+            value="1"
+        /></label>
+      </div>
+      <div class="species-comments">
+        <span id="cluster-comment-count" class="small">Observer comments</span>
+        <div class="comment-actions">
+          <button id="cluster-copy-comments" type="button">
+            <i class="bi bi-copy" aria-hidden="true"></i> Copy</button
+          ><button id="cluster-download-comments" type="button">
+            <i class="bi bi-download" aria-hidden="true"></i> Download
+          </button>
+          <span id="cluster-comment-feedback" class="sr-only" role="status"></span>
+        </div>
+      </div>
+      <p id="cluster-progress" role="status"></p>
       <div class="dialog-actions">
         <button id="close-clusters">Cancel</button
         ><button id="compute-clusters" class="primary">Compute reporting rates</button>

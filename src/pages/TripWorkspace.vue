@@ -113,6 +113,30 @@ const route = useRoute();
 const router = useRouter();
 const ready = ref(false);
 const loadingMessage = ref('Connecting to your trip…');
+const loadingProgress = ref(null);
+// Network checks while opening can be cut short: after a moment the loader offers to open
+// the copy on this device right away, and syncing carries on in the background.
+const canSkip = ref(false);
+const SKIP = Symbol('skip');
+let skipped = new Promise(() => {}),
+  skipLoading = () => {};
+const resetSkip = () => {
+  canSkip.value = false;
+  skipped = new Promise((resolve) => {
+    skipLoading = () => {
+      canSkip.value = false;
+      resolve(SKIP);
+    };
+  });
+};
+const orSkip = (promise) => {
+  promise.catch(() => {});
+  const timer = setTimeout(() => (canSkip.value = true), 1200);
+  return Promise.race([promise, skipped]).finally(() => {
+    clearTimeout(timer);
+    canSkip.value = false;
+  });
+};
 const busy = ref(false);
 const error = ref('');
 const localPlan = shallowRef(null);
@@ -184,9 +208,9 @@ const run = async (action) => {
     busy.value = false;
   }
 };
-const canEdit = async (id) => {
+const canEdit = async (id, offline = !navigator.onLine) => {
   if (!cloudUser.value) return false;
-  if (!navigator.onLine)
+  if (offline)
     return (await db.workspaceSync.where('cloudId').equals(id).toArray()).some(
       (item) => item.accountId === cloudUser.value.uid,
     );
@@ -214,6 +238,7 @@ const attachLocal = async (tripId) => {
   model.value = null;
   await writes;
   loadingMessage.value = 'Loading your trip data…';
+  loadingProgress.value = Math.max(loadingProgress.value || 0, 0.4);
   await prepareWorkspace(tripId);
   await preparePersonalLists(tripId);
   await loadModel(await readWorkspacePlan(tripId), tripId);
@@ -231,18 +256,25 @@ const attachLocal = async (tripId) => {
     recoveries.value = result.recoveries;
   });
   sync = watchWorkspaceSync(tripId);
-  loadingMessage.value = 'Checking for saved changes…';
-  await sync.flush();
-  await loadModel(await readWorkspacePlan(tripId), tripId);
   const linked = await db.workspaceSync.get(tripId);
+  if (navigator.onLine && linked?.cloudId) {
+    loadingMessage.value = 'Checking the cloud for newer changes…';
+    loadingProgress.value = 0.7;
+    // A skipped check keeps running; any collaborator changes merge in when it finishes.
+    if ((await orSkip(sync.flush())) !== SKIP)
+      await loadModel(await readWorkspacePlan(tripId), tripId);
+  } else await sync.flush();
+  loadingProgress.value = 1;
   if (navigator.onLine && linked?.cloudId && cloudUser.value?.uid === linked.accountId)
-    await recordCloudActivity(linked.cloudId).catch((failure) => {
+    recordCloudActivity(linked.cloudId).catch((failure) => {
       error.value = `Trip opened from this device. Cloud connection failed: ${failure.message}`;
     });
 };
 const load = async () => {
   const request = ++loadId;
   ready.value = false;
+  resetSkip();
+  loadingProgress.value = 0.1;
   loadingMessage.value = cloudId.value ? 'Connecting to your trip…' : 'Loading your trip data…';
   error.value = '';
   privateTrip.value = false;
@@ -253,22 +285,27 @@ const load = async () => {
       throw new Error('Cloud sharing is not configured in this build.');
     if (cloudId.value) {
       loadingMessage.value = 'Checking trip access…';
-      const editing = await canEdit(cloudId.value);
+      loadingProgress.value = 0.2;
+      let editing = await orSkip(canEdit(cloudId.value));
+      if (editing === SKIP) editing = await canEdit(cloudId.value, true);
       if (request !== loadId) return;
       visitor.value = !editing;
     } else visitor.value = false;
     if (visitor.value) {
       // Viewers cache only the published projection, never source archives.
+      let cloud = SKIP;
       if (navigator.onLine) {
         loadingMessage.value = 'Loading the shared trip…';
-        let cloud;
+        loadingProgress.value = 0.5;
         try {
-          cloud = await getWorkspaceCloud(cloudId.value);
+          cloud = await orSkip(getWorkspaceCloud(cloudId.value));
         } catch (failure) {
           if (!denied(failure)) throw failure;
           if (request === loadId) privateTrip.value = true;
           return;
         }
+      }
+      if (cloud !== SKIP) {
         if (!cloud) throw new Error('This trip is unavailable.');
         visitorPlan.value = cloud.plan;
         await db.workspaceViews.put({ cloudId: cloudId.value, plan: cloud.plan });
@@ -461,7 +498,11 @@ watch(
   { flush: 'sync' },
 );
 watch(selectedTripId, (id) => {
-  if (ready.value && !cloudId.value && id) run(() => attachLocal(id));
+  if (ready.value && !cloudId.value && id)
+    run(() => {
+      resetSkip();
+      return attachLocal(id);
+    });
 });
 onMounted(async () => {
   if (cloudConfigured) {
@@ -682,6 +723,9 @@ onBeforeUnmount(() => {
         !error && !privateTrip && (!ready || (selectedTripId && !visitor && (!localPlan || !model)))
       "
       :message="loadingMessage"
+      :progress="loadingProgress"
+      :can-skip="canSkip"
+      @skip="skipLoading()"
     />
     <dialog
       ref="shareDialog"

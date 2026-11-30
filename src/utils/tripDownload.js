@@ -11,11 +11,8 @@ import { prepareWorkspace, applyWorkspacePlan } from './workspaceLocal';
 // Returns the local trip id and whether anything was downloaded. `legacy` also accepts
 // older cloud trips that have no workspace plan yet (opened as a plain dataset copy).
 export async function saveCloudTripOnDevice(cloudId, { legacy = false, onDownload } = {}) {
-  const cloud = await getWorkspaceCloud(cloudId, { legacy });
-  if (!cloud && !legacy)
-    throw new Error(
-      'This trip has not been enabled for the new workspace yet. Open it from Trips first.',
-    );
+  // A copy already on this device opens straight away; the sync coordinator brings it
+  // up to date afterwards, so there is no need to wait for the cloud here.
   const existing = (await db.workspaceSync.where('cloudId').equals(cloudId).toArray()).find(
     (item) => item.accountId === cloudUser.value.uid,
   );
@@ -23,6 +20,11 @@ export async function saveCloudTripOnDevice(cloudId, { legacy = false, onDownloa
     await db.workspaceSync.update(existing.tripId, { accountId: cloudUser.value.uid });
     return { tripId: existing.tripId, downloaded: false };
   }
+  const cloud = await getWorkspaceCloud(cloudId, { legacy });
+  if (!cloud && !legacy)
+    throw new Error(
+      'This trip has not been enabled for the new workspace yet. Open it from Trips first.',
+    );
   onDownload?.();
   const source = await getCloudTrip(cloudId);
   const payload = await decodeTripArchive(await downloadCloudTrip(source));

@@ -1,7 +1,13 @@
 <script setup>
 import { onMounted, ref } from 'vue';
 
-defineProps({ message: { type: String, default: 'Preparing your trip…' } });
+defineProps({
+  message: { type: String, default: 'Preparing your trip…' },
+  // 0–1 for a determinate bar; null while the step count is unknown.
+  progress: { type: Number, default: null },
+  canSkip: { type: Boolean, default: false },
+});
+defineEmits(['skip']);
 const dialog = ref(null);
 onMounted(() => dialog.value.showModal());
 </script>
@@ -17,7 +23,14 @@ onMounted(() => dialog.value.showModal());
     <span class="workspace-loading-icon" aria-hidden="true"><i class="bi bi-feather"></i></span>
     <h1 id="loading-title">Opening workspace</h1>
     <p id="loading-message" role="status">{{ message }}</p>
-    <progress aria-label="Opening workspace"></progress>
+    <progress
+      aria-label="Opening workspace"
+      v-bind="progress === null ? {} : { value: progress, max: 1 }"
+    ></progress>
+    <div v-if="canSkip" class="workspace-loading-skip">
+      <button type="button" @click="$emit('skip')">Open without waiting</button>
+      <span>Uses the copy on this device; syncing continues in the background.</span>
+    </div>
   </dialog>
 </template>
 
@@ -58,5 +71,22 @@ onMounted(() => dialog.value.showModal());
   width: 100%;
   height: 6px;
   accent-color: #386d70;
+}
+.workspace-loading-skip {
+  margin-top: 18px;
+  display: grid;
+  gap: 6px;
+  justify-items: center;
+  color: #687573;
+  font-size: 12px;
+}
+.workspace-loading-skip button {
+  padding: 6px 14px;
+  border: 1px solid #386d70;
+  border-radius: 6px;
+  background: white;
+  color: #386d70;
+  font-weight: 600;
+  cursor: pointer;
 }
 </style>

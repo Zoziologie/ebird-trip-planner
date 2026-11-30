@@ -2162,3 +2162,123 @@
 .trip-workspace-ui .species-links a:focus-visible {
   background: #e6eef2;
 }
+
+/* Location search: a single icon button that widens only while in use. */
+.trip-workspace-ui .map-search,
+.trip-workspace-ui .mobile .map-search {
+  width: 36px;
+  transition: width 0.15s ease;
+}
+.trip-workspace-ui .map-search:focus-within,
+.trip-workspace-ui .mobile .map-search:focus-within {
+  width: 300px;
+}
+.trip-workspace-ui .map-search:not(:focus-within) .mapboxgl-ctrl-geocoder input {
+  cursor: pointer;
+  color: transparent;
+}
+.trip-workspace-ui .map-search:not(:focus-within) .mapboxgl-ctrl-geocoder input::placeholder {
+  color: transparent;
+}
+.trip-workspace-ui .map-search:not(:focus-within) .mapboxgl-ctrl-geocoder--button,
+.trip-workspace-ui .map-search:not(:focus-within) .mapboxgl-ctrl-geocoder--pin-right {
+  display: none;
+}
+
+/* Directions link in map popups and stop details. */
+.trip-workspace-ui .location-popup a.directions-link,
+.trip-workspace-ui a.directions-link {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  margin-top: 7px;
+}
+
+/* Species reporting rates: grey = not recorded, colour = recorded. */
+.trip-workspace-ui .rate-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  vertical-align: -2px;
+  border: 1px solid #fff;
+  box-shadow: 0 0 0 1px #0003;
+}
+.trip-workspace-ui .rate-absent {
+  background: #8d9496;
+}
+.trip-workspace-ui .rate-unknown {
+  background: #d3d7d8;
+}
+.trip-workspace-ui .rate-scale,
+.trip-workspace-ui .overlay-symbol.species-rate {
+  background: linear-gradient(90deg, #fbb61a, #ed6925, #bc3754, #57106e);
+}
+.trip-workspace-ui .rate-scale {
+  width: 34px;
+  border-radius: 7px;
+}
+
+/* Reporting-rate dialog: species search and optional grouping. */
+.trip-workspace-ui .species-picker {
+  position: relative;
+  margin: 5px 0 16px;
+}
+.trip-workspace-ui .species-picker input {
+  width: 100%;
+}
+.trip-workspace-ui .species-picker-options {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  right: 0;
+  top: 100%;
+  margin-top: 2px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: white;
+  box-shadow: 0 6px 18px #0002;
+}
+.trip-workspace-ui .species-picker-options button {
+  display: flex;
+  width: 100%;
+  gap: 6px;
+  align-items: center;
+  text-align: left;
+  border: 0;
+  border-radius: 0;
+  font-size: 12px;
+  padding: 6px 9px;
+}
+.trip-workspace-ui .species-picker-options button:hover,
+.trip-workspace-ui .species-picker-options button:focus-visible,
+.trip-workspace-ui .species-picker-options button[aria-selected='true'] {
+  background: #eef4f1;
+}
+.trip-workspace-ui .species-picker-options .picker-name {
+  flex: 1;
+  min-width: 0;
+}
+.trip-workspace-ui .species-picker-options .picker-rate {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.trip-workspace-ui .switch-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 12px 0 6px;
+}
+.trip-workspace-ui .species-comments {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.trip-workspace-ui .species-comments .comment-actions {
+  margin: 4px 0 0;
+}
+.trip-workspace-ui .location-popup [hidden] {
+  display: none !important;
+}

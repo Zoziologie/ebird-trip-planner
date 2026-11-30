@@ -234,14 +234,12 @@ export function mountWorkspace(root, model, options) {
   });
   map.addControl(new mapboxgl.NavigationControl(), 'top-right');
   map.addControl(new mapboxgl.ScaleControl({ maxWidth: 80, unit: 'metric' }), 'bottom-left');
-  map.addControl(
-    new mapboxgl.GeolocateControl({
-      positionOptions: { enableHighAccuracy: true },
-      trackUserLocation: true,
-      showUserHeading: true,
-    }),
-    'top-right',
-  );
+  const geolocate = new mapboxgl.GeolocateControl({
+    positionOptions: { enableHighAccuracy: true },
+    trackUserLocation: true,
+    showUserHeading: true,
+  });
+  map.addControl(geolocate, 'top-right');
   for (const event of ['click', 'dblclick', 'mousedown', 'touchstart'])
     $('map-tools').addEventListener(event, (e) => e.stopPropagation(), { signal: abort.signal });
   map.addControl(
@@ -259,7 +257,7 @@ export function mountWorkspace(root, model, options) {
     accessToken: mapboxgl.accessToken,
     mapboxgl,
     marker: false,
-    placeholder: 'Search location',
+    placeholder: 'Search place or stop',
     localGeocoder: (query) =>
       stops
         .filter((s) => s.name.toLowerCase().includes(query.toLowerCase()))
@@ -322,6 +320,9 @@ export function mountWorkspace(root, model, options) {
     if (!mapFitted) {
       fitTrip();
       mapFitted = true;
+      // During the trip, show where you are without an extra tap.
+      if (stage() === 'during' && 'geolocation' in navigator && !geolocate.trigger())
+        map.once('idle', () => !disposed && geolocate.trigger());
     }
   });
   function fitTrip() {
@@ -485,22 +486,34 @@ export function mountWorkspace(root, model, options) {
         id: 'species',
         type: 'circle',
         source: 'species',
+        // Absence is grey (lighter when only incomplete lists exist); any record jumps to
+        // a warm colour that darkens with the rate, so presence reads at a glance.
+        layout: { 'circle-sort-key': ['case', ['get', 'unknown'], -1, ['get', 'rate']] },
         paint: {
           'circle-color': [
-            'interpolate',
-            ['linear'],
-            ['get', 'rate'],
-            0,
-            '#f4dcba',
-            0.5,
-            '#d78837',
-            1,
-            '#953d25',
+            'case',
+            ['get', 'unknown'],
+            '#d3d7d8',
+            ['<=', ['get', 'rate'], 0],
+            '#8d9496',
+            [
+              'interpolate',
+              ['linear'],
+              ['get', 'rate'],
+              0,
+              '#fbb61a',
+              0.15,
+              '#ed6925',
+              0.4,
+              '#bc3754',
+              0.8,
+              '#57106e',
+            ],
           ],
-          'circle-radius': ['interpolate', ['linear'], ['get', 'count'], 1, 5, 100, 13, 1000, 22],
-          'circle-opacity': 0.8,
-          'circle-stroke-width': 1,
-          'circle-stroke-color': '#875223',
+          'circle-radius': ['interpolate', ['linear'], ['get', 'lists'], 1, 5, 100, 13, 1000, 22],
+          'circle-opacity': ['case', ['>', ['get', 'rate'], 0], 0.92, 0.7],
+          'circle-stroke-width': ['case', ['>', ['get', 'rate'], 0], 1.5, 1],
+          'circle-stroke-color': '#ffffff',
         },
       });
     }
@@ -703,11 +716,14 @@ export function mountWorkspace(root, model, options) {
         button.setAttribute('role', 'button');
         const current = () => stops.find((stop) => stop.id === id),
           editable = () => writable() && id === selected && !checked.size;
+        let previousCoords,
+          draggedAt = 0;
         button.onclick = (e) => {
           e.stopPropagation();
+          if (Date.now() - draggedAt < 400) return;
           if (!editable()) choose(id);
+          showStopPopup(current());
         };
-        let previousCoords;
         marker.on('dragstart', () => {
           rememberEdit();
           dragging = true;
@@ -722,6 +738,7 @@ export function mountWorkspace(root, model, options) {
         });
         marker.on('dragend', () => {
           dragging = false;
+          draggedAt = Date.now();
           updateSpatial(current(), previousCoords);
         });
         button.onkeydown = (e) => {
@@ -763,6 +780,41 @@ export function mountWorkspace(root, model, options) {
     }
     drawHandles();
   }
+  // Planned stops get the same pinned popup as other map pins, mainly for directions.
+  function showStopPopup(stop) {
+    if (!stop) return;
+    closePopup();
+    const box = document.createElement('div');
+    box.className = 'location-popup';
+    box.innerHTML =
+      '<strong>' +
+      escape(stop.name) +
+      '</strong><div>' +
+      escape(stop.type) +
+      ' · ' +
+      dayFormatter.format(new Date(stop.date)) +
+      ' ' +
+      timeLabel(stop.date) +
+      '</div>' +
+      directionsLink(stop.coords);
+    popupPinned = true;
+    hoverKey = 'stop:' + stop.id;
+    popup = new mapboxgl.Popup({
+      closeButton: true,
+      focusAfterOpen: false,
+      closeOnClick: false,
+      offset: 18,
+      maxWidth: '260px',
+      className: 'pinned-popup',
+    })
+      .setLngLat(stop.coords)
+      .setDOMContent(box)
+      .addTo(map);
+    popup.on('close', () => {
+      popupPinned = false;
+      hoverKey = '';
+    });
+  }
   function closePopup() {
     popup?.remove();
     popup = null;
@@ -776,6 +828,18 @@ export function mountWorkspace(root, model, options) {
       ),
     });
   }
+  // Opens turn-by-turn directions in the phone's maps app (or Google Maps on desktop).
+  function directionsLink(coords, pinned = true) {
+    return (
+      '<a class="directions-link pinned-only" target="_blank" rel="noopener noreferrer"' +
+      (pinned ? '' : ' hidden') +
+      ' href="https://www.google.com/maps/dir/?api=1&amp;destination=' +
+      Number(coords[1]).toFixed(6) +
+      ',' +
+      Number(coords[0]).toFixed(6) +
+      '"><i class="bi bi-sign-turn-right" aria-hidden="true"></i> Directions</a>'
+    );
+  }
   function showPopup(feature, pinned) {
     const p = feature.properties,
       id = feature.layer.id;
@@ -783,8 +847,10 @@ export function mountWorkspace(root, model, options) {
     if (pinned && popup && hoverKey === key) {
       popupPinned = true;
       popup.removeClassName('hover-popup').addClassName('pinned-popup');
-      const commentActions = popup.getElement().querySelector('.hotspot-comments');
-      if (commentActions) commentActions.hidden = false;
+      popup
+        .getElement()
+        .querySelectorAll('.hotspot-comments, .pinned-only')
+        .forEach((el) => (el.hidden = false));
       return;
     }
     closePopup();
@@ -832,7 +898,8 @@ export function mountWorkspace(root, model, options) {
             p.incomplete +
             '</span>'
           : '') +
-        '</div>';
+        '</div>' +
+        directionsLink(feature.geometry.coordinates, pinned);
       const entries = p.hotspot && commentsByLocation.get(String(p.id));
       if (entries?.length) {
         const actions = document.createElement('div');
@@ -887,20 +954,25 @@ export function mountWorkspace(root, model, options) {
         ' · ' +
         p.species +
         ' species</div>' +
-        (pinned
-          ? '<a target="_blank" rel="noopener" href="https://ebird.org/checklist/' +
-            escape(p.id) +
-            '">Open checklist ↗</a>'
-          : '');
+        '<a class="pinned-only" target="_blank" rel="noopener"' +
+        (pinned ? '' : ' hidden') +
+        ' href="https://ebird.org/checklist/' +
+        escape(p.id) +
+        '">Open checklist ↗</a>' +
+        directionsLink(feature.geometry.coordinates, pinned);
     else
       box.innerHTML =
         '<strong>' +
         escape(layer) +
         '</strong><div>' +
-        Math.round(p.rate * 100) +
-        '% reporting rate · ' +
-        p.count +
-        ' checklists</div>';
+        (p.unknown
+          ? 'No complete checklists · ' + p.lists + ' incomplete'
+          : (p.rate > 0 ? Math.round(p.rate * 1000) / 10 + '% reporting rate' : 'Not recorded') +
+            ' · ' +
+            p.count +
+            ' complete checklists') +
+        '</div>' +
+        directionsLink(feature.geometry.coordinates, pinned);
     popup = new mapboxgl.Popup({
       closeButton: true,
       focusAfterOpen: false,
@@ -1609,10 +1681,8 @@ export function mountWorkspace(root, model, options) {
       .forEach(
         (b) =>
           (b.onclick = () => {
-            layer = taxa.get(b.dataset.map).name;
-            $('cluster-species').value = layer;
             setView('map');
-            $('cluster-dialog').showModal();
+            openClusterDialog(b.dataset.map);
           }),
       );
     const expected = (predicate) =>
@@ -2288,7 +2358,6 @@ export function mountWorkspace(root, model, options) {
     choose(id);
     updateSpatial(active());
   };
-  $('fit').onclick = fitTrip;
   function updateBasemapCards() {
     for (const [id, style] of [
       ['map', preferences.mapStyle],
@@ -2398,30 +2467,51 @@ export function mountWorkspace(root, model, options) {
       () => {
         drawLayers();
       };
-  async function syncReport() {
+  // Manual sync reads the link field; the background refresh on open reuses the saved
+  // report. Both fetch species details only for taxa that changed since the cached copy.
+  async function syncReport({ background = false } = {}) {
     if (busy) return;
     busy = true;
-    reportRequest++;
+    const request = ++reportRequest;
     for (const id of ['sync-report', 'disconnect-report', 'report-link']) $(id).disabled = true;
     $('report-progress').textContent = 'Loading eBird trip report…';
+    if (background) feedback('Updating trip report…');
     try {
-      const id = normalizeWorkspaceReportId($('report-link').value);
+      const id = background ? reportId : normalizeWorkspaceReportId($('report-link').value);
       const report = await loadWorkspaceReport(id, {
         details: true,
+        previous: synced
+          ? {
+              reportId,
+              details: data.reportDetails,
+              taxa: data.reportTaxa,
+              checklists: data.reportChecklists,
+            }
+          : null,
         signal: abort.signal,
         onProgress: (text) => {
           $('report-progress').textContent = text;
+          if (background) feedback('Updating trip report · ' + text);
         },
       });
-      if (disposed) return;
+      if (disposed || request !== reportRequest) return;
       await options.onReport(report);
-      if (disposed) return;
+      if (disposed || request !== reportRequest) return;
+      const changed = id !== reportId;
       reportId = id;
       installReport(report);
-      queueSave();
+      if (changed || !background) queueSave();
       $('report-progress').textContent = 'Updated';
+      if (background) feedback('');
     } catch (error) {
-      if (!disposed) $('report-progress').textContent = error.message;
+      if (disposed) return;
+      $('report-progress').textContent = error.message;
+      if (background)
+        feedback(
+          synced
+            ? 'Trip report not refreshed · showing saved copy'
+            : 'Trip report: ' + error.message,
+        );
     } finally {
       busy = false;
       if (!disposed)
@@ -2435,6 +2525,8 @@ export function mountWorkspace(root, model, options) {
     reportAggregates.clear();
     data.reportTaxa = report.taxa;
     data.reportChecklists = report.checklists;
+    data.reportDetails = report.details;
+    data.reportUpdatedAt = report.updatedAt;
     synced = true;
     for (const t of report.taxa)
       if (!taxa.has(t.speciesCode)) {
@@ -2468,7 +2560,7 @@ export function mountWorkspace(root, model, options) {
     drawLayers();
     drawMarkers();
   }
-  $('sync-report').onclick = syncReport;
+  $('sync-report').onclick = () => syncReport();
   $('disconnect-report').onclick = () => {
     planningCache = null;
     selectionStatsKey = '';
@@ -2478,6 +2570,7 @@ export function mountWorkspace(root, model, options) {
     synced = false;
     data.reportChecklists = [];
     data.reportTaxa = [];
+    data.reportDetails = false;
     renderJourney();
     renderList();
     renderEditor();
@@ -2486,27 +2579,205 @@ export function mountWorkspace(root, model, options) {
     drawMarkers();
     queueSave();
   };
-  $('cluster-species').innerHTML = data.taxa
-    .map((t) => '<option>' + escape(t.name) + '</option>')
-    .join('');
-  $('cluster-settings').onclick = () => $('cluster-dialog').showModal();
+  // Species reporting-rate map: pick a species (with its target icons and whole-trip
+  // chance), optionally group nearby locations, and export that species' comments.
+  const clusterPrefs = { enabled: true, km: 1, minimum: 5, ...preferences.clusters };
+  let clusterCode = '',
+    clusterLocations;
+  const speciesIcons = (t) =>
+    (t.interest ? '<i class="bi bi-star-fill target-star" title="Species of interest"></i>' : '') +
+    (t.newLife
+      ? '<i class="bi bi-globe2 lifer-icon" title="Life target"></i>'
+      : t.newRegion
+        ? '<i class="bi bi-geo-alt-fill lifer-icon" title="Region target"></i>'
+        : synced && !t.seen
+          ? '<i class="bi bi-car-front-fill lifer-icon" title="Not yet on trip report"></i>'
+          : '');
+  function clusterCandidates() {
+    const query = $('cluster-species').value.trim().toLowerCase();
+    const selectedName = taxa.get(clusterCode)?.name.toLowerCase();
+    return planningSpecies(null)
+      .filter(
+        (t) =>
+          !query ||
+          query === selectedName ||
+          t.name.toLowerCase().includes(query) ||
+          t.latin.toLowerCase().includes(query),
+      )
+      .sort((a, b) => b.cumulative - a.cumulative || a.name.localeCompare(b.name))
+      .slice(0, 80);
+  }
+  function showClusterOptions(open) {
+    $('cluster-species-options').hidden = !open;
+    $('cluster-species').setAttribute('aria-expanded', String(open));
+    if (open) renderClusterOptions();
+  }
+  function renderClusterOptions() {
+    const items = clusterCandidates();
+    $('cluster-species-options').innerHTML = items.length
+      ? items
+          .map(
+            (t) =>
+              '<button type="button" role="option" aria-selected="' +
+              (t.code === clusterCode) +
+              '" data-code="' +
+              escape(t.code) +
+              '"><span class="picker-name">' +
+              escape(t.name) +
+              '</span>' +
+              speciesIcons(t) +
+              '<span class="picker-rate" title="Chance of recording it over the whole trip">' +
+              Math.round(t.cumulative * 100) +
+              '%</span></button>',
+          )
+          .join('')
+      : '<p class="small" style="margin:8px">' +
+        (data.ebdLocations.length ? 'No matching species' : 'Import historical EBD data first') +
+        '</p>';
+    const buttons = [...$('cluster-species-options').querySelectorAll('button')];
+    buttons.forEach((b, i) => {
+      b.onclick = () => selectClusterSpecies(b.dataset.code);
+      b.onkeydown = (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          (buttons[i + (e.key === 'ArrowDown' ? 1 : -1)] || $('cluster-species')).focus();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          showClusterOptions(false);
+          $('cluster-species').focus();
+        }
+      };
+    });
+  }
+  function selectClusterSpecies(code) {
+    clusterCode = code;
+    $('cluster-species').value = taxa.get(code)?.name || '';
+    $('cluster-progress').textContent = '';
+    showClusterOptions(false);
+    renderClusterComments();
+  }
+  const speciesCommentCount = (code) =>
+    data.comments.reduce(
+      (sum, entry) =>
+        sum + (entry.species_comments || []).filter(([c, text]) => c === code && text).length,
+      0,
+    );
+  function renderClusterComments() {
+    const t = taxa.get(clusterCode),
+      n = t ? speciesCommentCount(t.code) : 0;
+    $('cluster-comment-count').textContent = t
+      ? n + ' observer comment' + (n === 1 ? '' : 's') + ' on ' + t.name
+      : 'Observer comments · choose a species';
+    $('cluster-copy-comments').disabled = $('cluster-download-comments').disabled = !n;
+    $('cluster-comment-feedback').textContent = '';
+  }
+  function clusterCommentsMarkdown() {
+    const t = taxa.get(clusterCode);
+    clusterLocations ||= new Map(
+      data.ebdLocations.map((l) => [
+        l.id,
+        { locality: l.name, latitude: l.coords[1], longitude: l.coords[0] },
+      ]),
+    );
+    return buildCommentMarkdown({
+      heading: t.name + ' — observer comments',
+      entries: data.comments,
+      locationsById: clusterLocations,
+      speciesNameByCode: new Map(data.taxa.map((item) => [item.code, item.name])),
+      onlySpeciesCode: t.code,
+    });
+  }
+  $('cluster-copy-comments').onclick = async () => {
+    const copied = await copyMarkdown(clusterCommentsMarkdown());
+    showCommentFeedback(
+      $('cluster-copy-comments'),
+      $('cluster-comment-feedback'),
+      'bi-copy',
+      copied ? 'Copied to clipboard' : 'Could not copy',
+      copied,
+    );
+  };
+  $('cluster-download-comments').onclick = () => {
+    downloadMarkdown(clusterCode + '-observer-comments.md', clusterCommentsMarkdown());
+    showCommentFeedback(
+      $('cluster-download-comments'),
+      $('cluster-comment-feedback'),
+      'bi-download',
+      'Download started',
+    );
+  };
+  $('cluster-species').oninput = () => showClusterOptions(true);
+  $('cluster-species').onfocus = () => {
+    $('cluster-species').select();
+    showClusterOptions(true);
+  };
+  $('cluster-species').onkeydown = (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      showClusterOptions(true);
+      $('cluster-species-options').querySelector('button')?.focus();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      $('cluster-species-options').querySelector('button')?.click();
+    } else if (e.key === 'Escape' && !$('cluster-species-options').hidden) {
+      e.preventDefault();
+      showClusterOptions(false);
+    }
+  };
+  $('cluster-dialog').addEventListener(
+    'click',
+    (e) => {
+      if (!e.target.closest('.species-picker')) showClusterOptions(false);
+    },
+    { signal: abort.signal },
+  );
+  $('cluster-enabled').onchange = () => {
+    $('cluster-options').hidden = !$('cluster-enabled').checked;
+  };
+  function openClusterDialog(code = clusterCode) {
+    $('cluster-enabled').checked = clusterPrefs.enabled;
+    $('cluster-options').hidden = !clusterPrefs.enabled;
+    $('cluster-distance').value = clusterPrefs.km;
+    $('cluster-minimum').value = clusterPrefs.minimum;
+    $('cluster-progress').textContent = '';
+    showClusterOptions(false);
+    if (code) selectClusterSpecies(code);
+    else {
+      $('cluster-species').value = '';
+      renderClusterComments();
+    }
+    $('cluster-dialog').showModal();
+  }
+  $('cluster-settings').onclick = () => openClusterDialog();
   $('close-clusters').onclick = () => $('cluster-dialog').close();
   $('species-layer').onchange = () => {
     if ($('species-layer').checked && !clusterFeatures.length) {
       $('species-layer').checked = false;
-      $('cluster-dialog').showModal();
+      openClusterDialog();
     }
     drawLayers();
   };
   let clusterWorker;
   $('compute-clusters').onclick = () => {
+    const t = taxa.get(clusterCode);
+    if (!t) {
+      $('cluster-progress').textContent = 'Choose a species first.';
+      $('cluster-species').focus();
+      return;
+    }
+    clusterWorker?.terminate();
     $('compute-clusters').disabled = true;
+    const minimum = Math.max(1, Number($('cluster-minimum').value) || 1),
+      enabled = $('cluster-enabled').checked,
+      km = Number($('cluster-distance').value) || 1;
+    Object.assign(clusterPrefs, { enabled, km, minimum });
+    preferences.clusters = clusterPrefs;
+    savePreferences();
     $('cluster-progress').innerHTML =
-      '<progress aria-label="Computing reporting rates"></progress> Grouping EBD locations…';
-    const name = $('cluster-species').value,
-      code = data.taxa.find((t) => t.name === name).code,
-      minimum = Number($('cluster-minimum').value),
-      km = Number($('cluster-distance').value);
+      '<progress aria-label="Computing reporting rates"></progress> ' +
+      (enabled ? 'Grouping EBD locations…' : 'Computing reporting rates…');
+    const name = t.name,
+      code = t.code;
     clusterWorker = new Worker(new URL('./clusterWorker.js', import.meta.url), { type: 'module' });
     const failed = (message) => {
       $('cluster-progress').textContent = message;
@@ -2524,19 +2795,27 @@ export function mountWorkspace(root, model, options) {
       layer = name;
       $('species-layer').checked = true;
       $('cluster-status').textContent =
-        name + ' · ' + clusterFeatures.length + ' clusters · ' + km + ' km';
+        name +
+        ' · ' +
+        clusterFeatures.length +
+        (enabled ? ' groups · ' + km + ' km' : ' locations');
       $('cluster-dialog').close();
       $('compute-clusters').disabled = false;
-      $('cluster-progress').textContent = 'Historical EBD export';
+      $('cluster-progress').textContent = '';
       clusterWorker.terminate();
       clusterWorker = null;
       drawLayers();
     };
     clusterWorker.postMessage({
-      km,
+      km: enabled ? km : 0,
       locations: data.ebdLocations
-        .filter((l) => l.count >= minimum)
-        .map((l) => ({ coords: l.coords, count: l.count, recorded: l.counts[code] || 0 })),
+        .filter((l) => l.count >= minimum || (!l.count && (l.incompleteCount || 0) >= minimum))
+        .map((l) => ({
+          coords: l.coords,
+          count: l.count,
+          incomplete: l.incompleteCount || 0,
+          recorded: l.counts[code] || 0,
+        })),
     });
   };
   // The phone layout starts at 700px, but the header actions only fold into a menu on
@@ -2559,18 +2838,14 @@ export function mountWorkspace(root, model, options) {
   renderEditor();
   renderSpecies();
   setView(view);
-  if (reportId && !synced && navigator.onLine) {
-    const request = ++reportRequest;
-    loadWorkspaceReport(reportId, { signal: abort.signal })
-      .then(async (report) => {
-        if (disposed || request !== reportRequest) return;
-        await options.onReport(report);
-        if (!disposed && request === reportRequest) installReport(report);
-      })
-      .catch((error) => {
-        if (!disposed) feedback(error.message);
-      });
-  }
+  // Keep the trip report current without a manual sync. Once the trip has started, open
+  // refreshes it in the background (unless it was refreshed in the last few minutes).
+  if (
+    reportId &&
+    navigator.onLine &&
+    (!synced || (stage() !== 'before' && Date.now() - (data.reportUpdatedAt || 0) > 5 * 60000))
+  )
+    syncReport({ background: true });
   return {
     setMetadata(plan) {
       if (data.name === plan.name && data.timeZone === plan.timeZone) return;

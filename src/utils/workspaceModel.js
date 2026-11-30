@@ -102,6 +102,8 @@ export const workspaceModel = (
     taxa,
     reportTaxa: report?.taxa || [],
     reportChecklists: report?.checklists || [],
+    reportDetails: Boolean(report?.details),
+    reportUpdatedAt: report?.updatedAt || 0,
     comments,
     ebdLocations: (ebd?.locations || []).map((l) => {
       const distances = (l.checklist_distances_km || [])
