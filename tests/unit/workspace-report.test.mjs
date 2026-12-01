@@ -66,3 +66,26 @@ test('a refresh keeps cached observations and fetches only stale taxa', async ()
     globalThis.fetch = original;
   }
 });
+
+test('a failed species request stops the remaining ones', async () => {
+  const details = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, { signal } = {}) => {
+    if (url.includes('taxon-list'))
+      return { ok: true, json: async () => 'abcdefghij'.split('').map((c) => taxon(c, 1)) };
+    if (url.includes('/checklists/')) return { ok: true, json: async () => [] };
+    details.push(url);
+    if (url.endsWith('/a')) return { ok: false, status: 500 };
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    if (signal?.aborted) throw new Error('aborted');
+    return { ok: true, json: async () => ({ checklists: [] }) };
+  };
+  try {
+    await assert.rejects(loadWorkspaceReport('7', { details: true }), /500/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Six requests start together; none of the other four is sent after the failure.
+    assert.equal(details.length, 6);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

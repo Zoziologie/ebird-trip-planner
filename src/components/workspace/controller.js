@@ -27,7 +27,8 @@ export function mountWorkspace(root, model, options) {
   const data = model;
   const abort = new AbortController();
   let disposed = false,
-    reportRequest = 0;
+    reportRequest = 0,
+    reportAbort = null;
   const elements = new Map([...root.querySelectorAll('[id]')].map((el) => [el.id, el]));
   const $ = (id) => elements.get(id);
   const escape = (value) =>
@@ -966,7 +967,7 @@ export function mountWorkspace(root, model, options) {
         escape(layer) +
         '</strong><div>' +
         (p.unknown
-          ? 'No complete checklists · ' + p.lists + ' incomplete'
+          ? 'Too few complete checklists for a rate · ' + p.lists + ' checklists'
           : (p.rate > 0 ? Math.round(p.rate * 1000) / 10 + '% reporting rate' : 'Not recorded') +
             ' · ' +
             p.count +
@@ -2473,6 +2474,10 @@ export function mountWorkspace(root, model, options) {
     if (busy) return;
     busy = true;
     const request = ++reportRequest;
+    const cancel = new AbortController(),
+      stopOnDispose = () => cancel.abort();
+    reportAbort = cancel;
+    abort.signal.addEventListener('abort', stopOnDispose, { once: true });
     for (const id of ['sync-report', 'disconnect-report', 'report-link']) $(id).disabled = true;
     $('report-progress').textContent = 'Loading eBird trip report…';
     if (background) feedback('Updating trip report…');
@@ -2488,7 +2493,7 @@ export function mountWorkspace(root, model, options) {
               checklists: data.reportChecklists,
             }
           : null,
-        signal: abort.signal,
+        signal: cancel.signal,
         onProgress: (text) => {
           $('report-progress').textContent = text;
           if (background) feedback('Updating trip report · ' + text);
@@ -2504,7 +2509,7 @@ export function mountWorkspace(root, model, options) {
       $('report-progress').textContent = 'Updated';
       if (background) feedback('');
     } catch (error) {
-      if (disposed) return;
+      if (disposed || request !== reportRequest) return;
       $('report-progress').textContent = error.message;
       if (background)
         feedback(
@@ -2514,6 +2519,8 @@ export function mountWorkspace(root, model, options) {
         );
     } finally {
       busy = false;
+      abort.signal.removeEventListener('abort', stopOnDispose);
+      if (reportAbort === cancel) reportAbort = null;
       if (!disposed)
         for (const id of ['sync-report', 'disconnect-report', 'report-link'])
           $(id).disabled = false;
@@ -2566,6 +2573,7 @@ export function mountWorkspace(root, model, options) {
     selectionStatsKey = '';
     reportAggregates.clear();
     reportRequest++;
+    reportAbort?.abort();
     reportId = '';
     synced = false;
     data.reportChecklists = [];
@@ -2808,14 +2816,19 @@ export function mountWorkspace(root, model, options) {
     };
     clusterWorker.postMessage({
       km: enabled ? km : 0,
+      // Every location with enough lists is drawn; only those with enough complete lists
+      // get a rate, the others show as unknown rather than disappearing.
       locations: data.ebdLocations
-        .filter((l) => l.count >= minimum || (!l.count && (l.incompleteCount || 0) >= minimum))
-        .map((l) => ({
-          coords: l.coords,
-          count: l.count,
-          incomplete: l.incompleteCount || 0,
-          recorded: l.counts[code] || 0,
-        })),
+        .filter((l) => l.count + (l.incompleteCount || 0) >= minimum)
+        .map((l) => {
+          const rated = l.count >= minimum ? l.count : 0;
+          return {
+            coords: l.coords,
+            count: rated,
+            incomplete: l.count + (l.incompleteCount || 0) - rated,
+            recorded: rated ? l.counts[code] || 0 : 0,
+          };
+        }),
     });
   };
   // The phone layout starts at 700px, but the header actions only fold into a menu on

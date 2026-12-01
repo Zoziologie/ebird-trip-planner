@@ -593,7 +593,7 @@ defineExpose({
       </p>
       <div class="key-types species-key">
         <span><span class="rate-swatch rate-absent"></span> Not recorded</span
-        ><span><span class="rate-swatch rate-unknown"></span> Only incomplete lists</span
+        ><span><span class="rate-swatch rate-unknown"></span> Too few complete lists</span
         ><span><span class="rate-swatch rate-scale"></span> Recorded · low → high rate</span>
       </div>
       <p class="small">

@@ -34,8 +34,12 @@ export const loadWorkspaceReport = async (
   id,
   { details = false, previous = null, onProgress = () => {}, signal } = {},
 ) => {
+  // One failed species request stops the others instead of letting them run on.
+  const stop = new AbortController();
+  if (signal?.aborted) stop.abort();
+  signal?.addEventListener('abort', () => stop.abort(), { once: true });
   const get = async (path) => {
-    const response = await fetch(endpoint + path + '/' + id, { signal });
+    const response = await fetch(endpoint + path + '/' + id, { signal: stop.signal });
     if (!response.ok) throw new Error(`eBird trip report request failed (${response.status}).`);
     return response.json();
   };
@@ -66,11 +70,20 @@ export const loadWorkspaceReport = async (
     if (!stale.length) onProgress('Species details already up to date');
     await Promise.all(
       Array.from({ length: Math.min(6, stale.length) }, async () => {
-        while (index < stale.length) {
+        while (index < stale.length && !stop.signal.aborted) {
           const code = stale[index++];
-          const response = await fetch(endpoint + 'taxon-detail/' + id + '/' + code, { signal });
-          if (!response.ok) throw new Error(`Species details request failed (${response.status}).`);
-          const detail = await response.json();
+          let detail;
+          try {
+            const response = await fetch(endpoint + 'taxon-detail/' + id + '/' + code, {
+              signal: stop.signal,
+            });
+            if (!response.ok)
+              throw new Error(`Species details request failed (${response.status}).`);
+            detail = await response.json();
+          } catch (error) {
+            stop.abort();
+            throw error;
+          }
           for (const observation of detail.checklists || [])
             if (byId.has(observation.subId))
               byId.get(observation.subId).species[code] = observation.howMany ?? 'X';
