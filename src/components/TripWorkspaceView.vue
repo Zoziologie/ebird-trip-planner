@@ -135,6 +135,7 @@ defineExpose({
             </div>
             <button id="add" class="edit-only">+ Stop</button>
           </div>
+          <div id="review-summary" class="review-summary preview-tool" aria-live="polite"></div>
           <div id="stop-list" class="stop-list"></div>
           <div id="visitor-details" class="visitor-only preview-details"></div>
           <div
@@ -307,44 +308,46 @@ defineExpose({
                   <i class="bi bi-signpost-split" aria-hidden="true"></i>
                   <span>Highlight access features</span>
                 </label>
-                <h4>Overlays</h4>
-                <label class="overlay-option"
-                  ><input id="hotspots" type="checkbox" checked /><span
-                    class="overlay-symbol ebd-hotspot"
-                    aria-hidden="true"
-                  ></span
-                  ><span>eBird hotspots</span></label
-                ><label class="overlay-option"
-                  ><input id="personal-locations" type="checkbox" checked /><span
-                    class="overlay-symbol ebd-personal"
-                    aria-hidden="true"
-                  ></span
-                  ><span>eBird personal locations</span></label
-                >
-                <div class="overlay-settings">
+                <div class="overlay-group edit-only">
+                  <h4>Overlays</h4>
                   <label class="overlay-option"
-                    ><input id="species-layer" type="checkbox" /><span
-                      class="overlay-symbol species-rate"
+                    ><input id="hotspots" type="checkbox" checked /><span
+                      class="overlay-symbol ebd-hotspot"
                       aria-hidden="true"
                     ></span
-                    ><span>Species reporting rates</span></label
-                  ><button
-                    id="cluster-settings"
-                    aria-label="Species reporting rate settings"
-                    title="Species reporting rate settings"
+                    ><span>eBird hotspots</span></label
+                  ><label class="overlay-option"
+                    ><input id="personal-locations" type="checkbox" checked /><span
+                      class="overlay-symbol ebd-personal"
+                      aria-hidden="true"
+                    ></span
+                    ><span>eBird personal locations</span></label
                   >
-                    <i class="bi bi-sliders" aria-hidden="true"></i>
-                  </button>
+                  <div class="overlay-settings">
+                    <label class="overlay-option"
+                      ><input id="species-layer" type="checkbox" /><span
+                        class="overlay-symbol species-rate"
+                        aria-hidden="true"
+                      ></span
+                      ><span>Species reporting rates</span></label
+                    ><button
+                      id="cluster-settings"
+                      aria-label="Species reporting rate settings"
+                      title="Species reporting rate settings"
+                    >
+                      <i class="bi bi-sliders" aria-hidden="true"></i>
+                    </button>
+                  </div>
+                  <span id="cluster-status" class="sr-only" role="status"
+                    >Choose a species and compute clusters</span
+                  ><label class="overlay-option report-layer-option"
+                    ><input id="report-layer" type="checkbox" /><img
+                      :src="hotspotIcon"
+                      class="overlay-report-icon"
+                      alt=""
+                    /><span>Trip-report checklists</span></label
+                  ><span id="report-layer-status" class="sr-only"></span>
                 </div>
-                <span id="cluster-status" class="sr-only" role="status"
-                  >Choose a species and compute clusters</span
-                ><label class="overlay-option report-layer-option"
-                  ><input id="report-layer" type="checkbox" /><img
-                    :src="hotspotIcon"
-                    class="overlay-report-icon"
-                    alt=""
-                  /><span>Trip-report checklists</span></label
-                ><span id="report-layer-status" class="sr-only"></span>
               </div>
             </details>
             <div id="map-tools" class="map-tools mapboxgl-ctrl mapboxgl-ctrl-group">
@@ -587,16 +590,22 @@ defineExpose({
         ><span><img :src="personalIcon" alt="" /> Personal checklist location</span>
       </div>
       <p class="small">
-        Blue pins are report checklists; nearby pins cluster into a numbered blue circle. Historical
-        EBD locations use green for hotspots and ochre for personal locations; size indicates
-        checklist count.
+        Blue pins are report checklists; nearby pins cluster into a numbered blue circle.
+        <span class="edit-only"
+          >Historical EBD locations use green for hotspots and ochre for personal locations; size
+          indicates checklist count.</span
+        >
       </p>
-      <div class="key-types species-key">
+      <div class="key-types review-only">
+        <span><span class="line-swatch travelled"></span> Travelled · between checklists</span
+        ><span><span class="line-swatch planned"></span> Planned route ahead</span>
+      </div>
+      <div class="key-types species-key edit-only">
         <span><span class="rate-swatch rate-absent"></span> Not recorded</span
         ><span><span class="rate-swatch rate-unknown"></span> Too few complete lists</span
         ><span><span class="rate-swatch rate-scale"></span> Recorded · low → high rate</span>
       </div>
-      <p class="small">
+      <p class="small edit-only">
         Species reporting rates: grey means the species was not recorded, colour means it was; size
         indicates checklist count.
       </p>
@@ -672,3 +681,5 @@ defineExpose({
 <style src="./workspace/workspace.css"></style>
 
 <style src="./workspace/c3.css"></style>
+
+<style src="./workspace/review.css"></style>

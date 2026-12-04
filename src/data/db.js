@@ -32,6 +32,8 @@ db.version(4).stores({
 
 db.version(5).stores({ workspaceReports: 'reportId' });
 db.version(6).stores({ personalLists: '[tripId+accountId+kind], [tripId+accountId], tripId' });
+// Road routes between report checklists, keyed by the two places; shared by every trip.
+db.version(7).stores({ trackLegs: 'key' });
 
 db.visits.hook('creating', (key, visit) => {
   if (!visit.workspaceId) visit.workspaceId = crypto.randomUUID();

@@ -21,6 +21,18 @@ import { mountRangeSlider } from '../../utils/rangeSlider.js';
 import { compactRouteGeometry } from '../../utils/routeGeometry';
 import { retainWorkspaceRoutes, routeArrivalTime } from '../../utils/workspaceRoutes';
 import { normalizeWorkspaceReportId, loadWorkspaceReport } from '../../utils/workspaceReport';
+import {
+  assignChecklists,
+  checklistTrack,
+  legChains,
+  legDrawing,
+  needsRoad,
+  nestOffPlan,
+  onlyHere,
+  targetOutcome,
+  trackLegs,
+} from '../../utils/tripReview';
+import { cachedTrackLegs, routeTrackChain } from '../../utils/trackRoutes';
 
 // The reviewed workspace interaction controller, mounted and disposed by Vue.
 export function mountWorkspace(root, model, options) {
@@ -196,9 +208,15 @@ export function mountWorkspace(root, model, options) {
     );
   function aggregation(stop) {
     const visible = reportChecklists(),
-      key = stop?.id || 0;
+      reviewing = !writable(),
+      key = (reviewing ? 'review:' : '') + (stop?.id || 0);
+    if (reviewing) review();
     if (reportAggregates.has(key)) return reportAggregates.get(key);
-    const lists = stop ? visible.filter((c) => memberships.get(stop.id)?.has(c.id)) : visible;
+    const lists = !stop
+      ? visible
+      : reviewing
+        ? review().byStop.get(stop.id) || []
+        : visible.filter((c) => memberships.get(stop.id)?.has(c.id));
     const counts = new Map();
     for (const checklist of lists)
       for (const [code, count] of Object.entries(checklist.species)) {
@@ -219,6 +237,29 @@ export function mountWorkspace(root, model, options) {
   function reported(stop) {
     return reportChecklists().some((c) => memberships.get(stop.id)?.has(c.id));
   }
+  // Review (preview and visitors): each visible report checklist under at most one stop.
+  let reviewCache = null,
+    reviewKey = '';
+  function review() {
+    const lists = reportChecklists(),
+      key = JSON.stringify(stops.map((s) => [s.id, s.type, s.date, s.coords, s.radius]));
+    if (reviewCache?.lists !== lists || reviewKey !== key) {
+      reviewKey = key;
+      for (const k of reportAggregates.keys())
+        if (String(k).startsWith('review:')) reportAggregates.delete(k);
+      reviewCache = {
+        lists,
+        ...assignChecklists(stops, lists, (stop, c) => memberships.get(stop.id)?.has(c.id)),
+        codes: new Set(lists.flatMap((c) => Object.keys(c.species))),
+      };
+      Object.assign(reviewCache, nestOffPlan(reviewCache.byStop, reviewCache.offPlan));
+    }
+    return reviewCache;
+  }
+  const isSpecies = (code) => (taxa.get(code)?.category || 'species') === 'species';
+  const speciesCount = (lists) =>
+    new Set(lists.flatMap((c) => Object.keys(c.species)).filter(isSpecies)).size;
+  const targetCode = (name) => [...taxa.values()].find((t) => t.name === name)?.code || name;
   function symbol(stop) {
     return '<i class="bi bi-' + (icons[stop.type] || 'geo-alt') + '" aria-hidden="true"></i>';
   }
@@ -354,6 +395,78 @@ export function mountWorkspace(root, model, options) {
     } else if (sourceData.get(source) !== data) source.setData(data);
     sourceData.set(source, data);
   }
+  // The travelled track follows the roads once its legs are routed (see trackRoutes.js).
+  const trackRoutes = new Map();
+  let trackVersion = 0,
+    trackBusy = false,
+    trackFailedAt = 0,
+    trackFeaturesKey = '',
+    trackFeaturesValue = featureCollection([]);
+  function trackFeatures(reviewing) {
+    const lists = reviewing ? reportChecklists() : [];
+    const airports = stops.filter((s) => s.type === 'Airport').map((s) => s.date);
+    const key = JSON.stringify([lists.length, lists.at(-1)?.id, trackVersion, airports]);
+    if (key === trackFeaturesKey) return trackFeaturesValue;
+    trackFeaturesKey = key;
+    const roads = [],
+      jumps = [];
+    let current = null;
+    for (const leg of trackLegs(lists)) {
+      const drawn = legDrawing(leg, trackRoutes.get(leg.key), {
+        flown: airports.some((date) => date > leg.start && date < leg.end),
+      });
+      if (drawn.kind === 'jump') {
+        jumps.push(drawn.coordinates);
+        current = null;
+      } else if (current) current.push(...drawn.coordinates.slice(1));
+      else roads.push((current = [...drawn.coordinates]));
+    }
+    trackFeaturesValue = featureCollection([
+      {
+        type: 'Feature',
+        properties: { kind: 'road' },
+        geometry: { type: 'MultiLineString', coordinates: roads },
+      },
+      {
+        type: 'Feature',
+        properties: { kind: 'jump' },
+        geometry: { type: 'MultiLineString', coordinates: jumps },
+      },
+    ]);
+    return trackFeaturesValue;
+  }
+  // Route the legs this device has not routed yet: cached legs first, then one request per
+  // chain of up to 24 legs. A live trip only adds its newest legs; a failure waits a minute.
+  async function routeTrack() {
+    if (trackBusy || Date.now() - trackFailedAt < 60000) return;
+    const legs = trackLegs(reportChecklists());
+    const todo = (leg) => needsRoad(leg) && !trackRoutes.has(leg.key);
+    if (!legs.some(todo)) return;
+    trackBusy = true;
+    try {
+      const cached = await cachedTrackLegs(legs.filter(todo).map((leg) => leg.key));
+      if (disposed) return;
+      if (cached.size) {
+        for (const [key, leg] of cached) trackRoutes.set(key, leg);
+        trackVersion++;
+        drawLayers();
+      }
+      if (!navigator.onLine) return;
+      for (const chain of legChains(legs, todo)) {
+        const routed = await routeTrackChain(chain, mapboxgl.accessToken, abort.signal);
+        if (disposed) return;
+        for (const leg of routed) trackRoutes.set(leg.key, leg);
+        trackVersion++;
+        drawLayers();
+      }
+    } catch (error) {
+      if (disposed || error.name === 'AbortError') return;
+      trackFailedAt = Date.now();
+      feedback('Road routes for the travelled track: ' + error.message);
+    } finally {
+      trackBusy = false;
+    }
+  }
   function drawLayers() {
     if (disposed) return;
     if (!map.isStyleLoaded()) {
@@ -398,18 +511,35 @@ export function mountWorkspace(root, model, options) {
       'visibility',
       $('hotspots').checked || $('personal-locations').checked ? 'visible' : 'none',
     );
-    const routeKey = JSON.stringify(stops.map((s) => [s.id, s.coords, routes.get(s.id)?.geometry]));
+    // In review, the past is the line through the report checklists and only the legs still
+    // ahead follow the plan, starting from the latest checklist.
+    const reviewing = !writable(),
+      track = reviewing ? checklistTrack(reportChecklists()) : [],
+      ahead = track.length ? stops.findIndex((s) => temporal(s) === 'future') : 0;
+    const routeKey = JSON.stringify([
+      stops.map((s) => [s.id, s.coords, routes.get(s.id)?.geometry]),
+      track.length,
+      track.at(-1),
+      ahead,
+    ]);
     if (routeFeaturesKey !== routeKey) {
       routeFeaturesKey = routeKey;
       routeFeatures = featureCollection(
-        stops.slice(1).map((s, i) => ({
-          type: 'Feature',
-          properties: {},
-          geometry: routes.get(s.id)?.geometry || {
-            type: 'LineString',
-            coordinates: [stops[i].coords, s.coords],
-          },
-        })),
+        stops.flatMap((s, i) => {
+          const joinTrack = track.length > 0 && i === ahead;
+          if (track.length && (ahead < 0 || i < ahead)) return [];
+          if (!joinTrack && i === 0) return [];
+          return {
+            type: 'Feature',
+            properties: {},
+            geometry: joinTrack
+              ? { type: 'LineString', coordinates: [track.at(-1), s.coords] }
+              : routes.get(s.id)?.geometry || {
+                  type: 'LineString',
+                  coordinates: [stops[i - 1].coords, s.coords],
+                },
+          };
+        }),
       );
     }
     setSource('route', routeFeatures);
@@ -418,8 +548,45 @@ export function mountWorkspace(root, model, options) {
         id: 'route',
         type: 'line',
         source: 'route',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': '#386d70', 'line-width': 2, 'line-opacity': 0.6 },
       });
+    map.setPaintProperty('route', 'line-dasharray', reviewing ? [1.5, 2] : null);
+    map.setPaintProperty('route', 'line-opacity', reviewing ? 0.75 : 0.6);
+    setSource('track', trackFeatures(reviewing));
+    if (!map.getLayer('track')) {
+      const road = ['==', ['get', 'kind'], 'road'];
+      map.addLayer({
+        id: 'track-casing',
+        type: 'line',
+        source: 'track',
+        filter: road,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#ffffff', 'line-width': 5.5, 'line-opacity': 0.85 },
+      });
+      map.addLayer({
+        id: 'track',
+        type: 'line',
+        source: 'track',
+        filter: road,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#3476a6', 'line-width': 2.75 },
+      });
+      // Flights, boats and other moves that were not drives.
+      map.addLayer({
+        id: 'track-jump',
+        type: 'line',
+        source: 'track',
+        filter: ['==', ['get', 'kind'], 'jump'],
+        paint: {
+          'line-color': '#3476a6',
+          'line-width': 1.5,
+          'line-opacity': 0.7,
+          'line-dasharray': [1, 2.5],
+        },
+      });
+    }
+    if (reviewing) routeTrack();
     const lists = reportChecklists();
     if (reportFeaturesLists !== lists) {
       reportFeaturesLists = lists;
@@ -760,15 +927,18 @@ export function mountWorkspace(root, model, options) {
         };
       }
       const editable = writable() && s.id === selected && !checked.size,
-        button = marker.getElement();
+        button = marker.getElement(),
+        visited = writable() ? reported(s) : review().byStop.get(s.id)?.length > 0;
       for (const [name, on] of Object.entries({
         past: temporal(s) === 'past',
         future: temporal(s) === 'future',
         selected: s.id === selected || checked.has(s.id),
         movable: editable,
+        // In review, a past stop without a checklist steps back behind the travelled line.
+        faded: !writable() && temporal(s) === 'past' && !visited && s.id !== selected,
       }))
         button.classList.toggle(name, on);
-      const html = symbol(s) + (reported(s) ? '<span class="checklist-badge">✓</span>' : '');
+      const html = symbol(s) + (visited ? '<span class="checklist-badge">✓</span>' : '');
       if (button.innerHTML !== html) button.innerHTML = html;
       button.setAttribute(
         'aria-label',
@@ -951,7 +1121,7 @@ export function mountWorkspace(root, model, options) {
         '<strong>' +
         escape(p.name) +
         '</strong><div>' +
-        escape(p.date) +
+        escape(dayFormatter.format(new Date(p.date)) + ' ' + timeLabel(p.date)) +
         ' · ' +
         p.species +
         ' species</div>' +
@@ -1096,7 +1266,259 @@ export function mountWorkspace(root, model, options) {
     if ($('workspace-layout').classList.contains('mobile') && !writable() && !previewStopClick)
       toggleSheet(false);
   }
+  // Fly to a report checklist and pin its popup, as clicking its map pin would.
+  function focusChecklist(c) {
+    if (view !== 'map') setView('map');
+    map.easeTo({ center: c.coords, zoom: Math.max(map.getZoom(), 13), duration: 300 });
+    showPopup(
+      {
+        properties: { id: c.id, name: c.name, date: c.date, species: c.declaredSpecies },
+        layer: { id: 'report-pins' },
+        geometry: { coordinates: c.coords },
+      },
+      true,
+    );
+    if ($('workspace-layout').classList.contains('mobile')) toggleSheet(false);
+  }
+  // Personal locations are named like "Place, Region, OM (23.579, 58.338)": keep the place.
+  const checklistName = (c) =>
+    c.hotspot ? c.name : c.name.replace(/\s*\([-\d.]+,\s*[-\d.]+\)\s*$/, '').split(',')[0];
+  const checklistRow = (c, offPlan) =>
+    '<div class="checklist-row' +
+    (offPlan ? ' off-plan' : '') +
+    '" data-checklist="' +
+    escape(c.id) +
+    '"><button class="checklist-button" title="Show on map"><time>' +
+    timeLabel(c.date) +
+    '</time><img class="checklist-pin" alt="" src="' +
+    (c.hotspot ? hotspotIcon : personalIcon) +
+    '" /><span class="checklist-name" title="' +
+    escape(c.name) +
+    '">' +
+    escape(checklistName(c)) +
+    '</span>' +
+    (offPlan ? '<em class="off-plan-tag" title="Not in any planned stop area">off plan</em>' : '') +
+    '<span class="checklist-count">' +
+    (c.declaredSpecies ?? Object.keys(c.species).length) +
+    ' sp</span></button><a class="checklist-link" target="_blank" rel="noopener" href="https://ebird.org/checklist/' +
+    encodeURIComponent(c.id) +
+    '" title="Open checklist on eBird" aria-label="Open checklist ' +
+    escape(c.name) +
+    ' on eBird"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a></div>';
+  const outcomeIcons = {
+    seen: ['bi-check-circle-fill', 'Seen here'],
+    elsewhere: ['bi-check-circle', 'Seen elsewhere on the trip'],
+    missed: ['bi-x-circle', 'Not seen'],
+    pending: ['bi-star', 'Still to look for'],
+  };
+  function targetOutcomes(stop, lists, codes) {
+    const stopCodes = new Set(lists.flatMap((c) => Object.keys(c.species)));
+    return stop.targets.map((name) => ({
+      name,
+      outcome: targetOutcome({
+        code: targetCode(name),
+        stopCodes,
+        tripCodes: codes,
+        past: temporal(stop) === 'past',
+      }),
+    }));
+  }
+  function reviewDetails(stop, lists, r) {
+    const outcomes = stop.type === 'Birding' ? targetOutcomes(stop, lists, r.codes) : [];
+    const highlights = [...onlyHere(lists, r.lists)]
+      .filter(isSpecies)
+      .map((code) => taxa.get(code)?.name)
+      .filter((name) => name && !stop.targets.includes(name))
+      .sort();
+    if (!outcomes.length && !stop.note && !highlights.length && !lists.length) return null;
+    const details = document.createElement('div');
+    details.className = 'review-details';
+    details.innerHTML =
+      (outcomes.length
+        ? '<ul class="target-outcomes" aria-label="Species of interest">' +
+          outcomes
+            .map(
+              ({ name, outcome }) =>
+                '<li class="' +
+                outcome +
+                '" title="' +
+                outcomeIcons[outcome][1] +
+                '"><i class="bi ' +
+                outcomeIcons[outcome][0] +
+                '" aria-hidden="true"></i> ' +
+                escape(name) +
+                '<span class="sr-only"> · ' +
+                outcomeIcons[outcome][1] +
+                '</span></li>',
+            )
+            .join('') +
+          '</ul>'
+        : '') +
+      (highlights.length
+        ? '<p class="review-highlights"><i class="bi bi-stars" aria-hidden="true"></i> <span>Only here on this trip: </span>' +
+          highlights.map(escape).join(', ') +
+          '</p>'
+        : '') +
+      (stop.note ? '<p class="review-note">' + escape(stop.note) + '</p>' : '') +
+      (lists.length
+        ? '<button class="review-species" type="button">All ' +
+          speciesCount(lists) +
+          ' species here <i class="bi bi-arrow-right" aria-hidden="true"></i></button>'
+        : '');
+    details.querySelector('.review-species')?.addEventListener('click', () => {
+      speciesScope = 'stop';
+      setView('species');
+    });
+    return details;
+  }
+  function renderReviewSummary() {
+    const r = review(),
+      today = cutoff().slice(0, 10),
+      dayCount = Math.round((new Date(data.end) - new Date(data.start)) / 864e5) + 1,
+      dayNumber = Math.round((new Date(today) - new Date(data.start)) / 864e5) + 1;
+    const targets = new Set(stops.flatMap((s) => s.targets).map(targetCode));
+    const found = [...targets].filter((code) => r.codes.has(code)).length;
+    const species =
+      stage() === 'after' && synced && data.reportTaxa.length
+        ? data.reportTaxa.filter((t) => t.category === 'species').length
+        : speciesCount(r.lists);
+    const stat = (value, label, icon = '') =>
+      '<span class="review-stat">' + icon + '<b>' + value + '</b> ' + label + '</span>';
+    $('review-summary').innerHTML =
+      '<div class="review-when">' +
+      (stage() === 'before'
+        ? 'Starts ' + dateLabel(data.start)
+        : stage() === 'during'
+          ? 'Day ' + dayNumber + ' of ' + dayCount
+          : dayCount + ' days · ' + dateLabel(data.start) + '–' + dateLabel(data.end)) +
+      '</div><div class="review-stats">' +
+      (r.lists.length
+        ? stat(species, 'species') + stat(r.lists.length, 'checklists')
+        : stat(stops.length, 'stops planned')) +
+      (targets.size
+        ? stat(
+            (r.lists.length ? found + '/' : '') + targets.size,
+            'targets',
+            '<i class="bi bi-star-fill target-star" aria-hidden="true"></i>',
+          )
+        : '') +
+      '</div>';
+  }
+  function renderReviewList() {
+    const list = $('stop-list'),
+      scroll = list.scrollTop,
+      r = review(),
+      now = cutoff();
+    root.querySelector('.itinerary').append($('editor'));
+    list.innerHTML = '';
+    renderReviewSummary();
+    const days = [
+      ...new Set([
+        ...stops.map((s) => s.date.slice(0, 10)),
+        ...r.lists.map((c) => c.date.slice(0, 10)),
+      ]),
+    ].sort();
+    let nowShown = stage() !== 'during';
+    const nowMarker = () => {
+      nowShown = true;
+      const marker = document.createElement('div');
+      marker.className = 'now-marker';
+      marker.innerHTML = '<span>Now · ' + timeLabel(now) + '</span>';
+      return marker;
+    };
+    for (const day of days) {
+      const items = [
+        // A visited stop sits at the time it was birded, the plan only says when it was meant to be.
+        ...stops
+          .filter((s) => s.date.startsWith(day))
+          .map((stop) => ({ date: r.byStop.get(stop.id)?.[0]?.date || stop.date, stop })),
+        ...r.rest.filter((c) => c.date.startsWith(day)).map((c) => ({ date: c.date, c })),
+      ].sort((a, b) => a.date.localeCompare(b.date));
+      const dayLists = r.lists.filter((c) => c.date.startsWith(day)),
+        planned = items.filter((item) => item.stop).length,
+        number = Math.round((new Date(day) - new Date(data.start)) / 864e5) + 1;
+      const section = document.createElement('section');
+      section.className = 'day-group review-day' + (day < now.slice(0, 10) ? ' past-day' : '');
+      section.setAttribute('aria-label', dayFormatter.format(new Date(day + 'T12:00')));
+      const head = document.createElement('header');
+      head.className = 'day';
+      head.innerHTML =
+        '<strong>' +
+        (number >= 1 ? '<span class="day-number">Day ' + number + '</span>' : '') +
+        dayFormatter.format(new Date(day + 'T12:00')) +
+        '</strong><span>' +
+        (dayLists.length
+          ? speciesCount(dayLists) +
+            ' species · ' +
+            dayLists.length +
+            ' checklist' +
+            (dayLists.length > 1 ? 's' : '')
+          : planned + ' stop' + (planned > 1 ? 's' : '') + ' planned') +
+        '</span>';
+      section.append(head);
+      list.append(section);
+      for (const item of items) {
+        if (!nowShown && item.date > now) section.append(nowMarker());
+        if (item.c) {
+          section.insertAdjacentHTML('beforeend', checklistRow(item.c, true));
+          continue;
+        }
+        const s = item.stop,
+          lists = r.byStop.get(s.id) || [],
+          outcomes = s.type === 'Birding' && lists.length ? targetOutcomes(s, lists, r.codes) : [];
+        const row = document.createElement('div');
+        row.dataset.stop = s.id;
+        row.className =
+          'stop-row review-row ' +
+          temporal(s) +
+          (s.id === selected ? ' active' : '') +
+          (temporal(s) === 'past' && !lists.length ? ' unvisited' : '');
+        row.innerHTML =
+          '<button class="stop-button" aria-pressed="' +
+          (s.id === selected) +
+          '"><time' +
+          (item.date !== s.date ? ' title="Planned ' + timeLabel(s.date) + '"' : '') +
+          '>' +
+          timeLabel(item.date) +
+          '</time><span class="stop-symbol ' +
+          temporal(s) +
+          (s.id === selected ? ' selected' : '') +
+          '">' +
+          symbol(s) +
+          '</span><span class="stop-text"><strong>' +
+          escape(s.name) +
+          '</strong></span>' +
+          (outcomes.length
+            ? '<span class="stop-meta" title="Species of interest seen here"><i class="bi bi-star-fill target-star" aria-hidden="true"></i>' +
+              outcomes.filter((o) => o.outcome === 'seen').length +
+              '/' +
+              outcomes.length +
+              '</span>'
+            : '') +
+          '</button>';
+        row.querySelector('.stop-button').onclick = (e) => choose(s.id, e);
+        section.append(row);
+        const nearby = new Set(r.extra.get(s.id) || []);
+        for (const c of [...lists, ...nearby].sort((a, b) => a.date.localeCompare(b.date)))
+          section.insertAdjacentHTML('beforeend', checklistRow(c, nearby.has(c)));
+        if (s.id === selected) {
+          const details = reviewDetails(s, lists, r);
+          if (details) section.append(details);
+        }
+      }
+    }
+    if (!nowShown) list.lastElementChild?.append(nowMarker());
+    for (const button of list.querySelectorAll('.checklist-button'))
+      button.onclick = () => {
+        const id = button.closest('.checklist-row').dataset.checklist;
+        const c = r.lists.find((item) => item.id === id);
+        if (c) focusChecklist(c);
+      };
+    list.scrollTop = scroll;
+    $('sheet-title').textContent = 'Itinerary';
+  }
   function renderList() {
+    if (!writable()) return renderReviewList();
     const list = $('stop-list'),
       scroll = list.scrollTop;
     root.querySelector('.itinerary').append($('editor'));
@@ -1223,31 +1645,6 @@ export function mountWorkspace(root, model, options) {
         }
         section.append(row);
         if (s.id === selected && writable() && !checked.size) section.append($('editor'));
-        if (
-          s.id === selected &&
-          preview &&
-          (s.note || (s.type === 'Birding' && s.targets.length))
-        ) {
-          const details = document.createElement('details');
-          details.className = 'preview-stop-details';
-          details.open = true;
-          details.innerHTML =
-            '<summary>Details</summary>' +
-            (s.type === 'Birding' && s.targets.length
-              ? '<ul class="preview-stop-targets" aria-label="Starred species">' +
-                s.targets
-                  .map(
-                    (name) =>
-                      '<li><i class="bi bi-star-fill target-star" aria-hidden="true"></i> ' +
-                      escape(name) +
-                      '</li>',
-                  )
-                  .join('') +
-                '</ul>'
-              : '') +
-            (s.note ? '<p>' + escape(s.note) + '</p>' : '');
-          section.append(details);
-        }
       }
     }
     if (!checked.size && !list.contains($('editor'))) $('editor').hidden = true;
@@ -1259,17 +1656,8 @@ export function mountWorkspace(root, model, options) {
   function renderEditor() {
     const s = active(),
       bulk = checked.size > 0;
-    $('visitor-details').innerHTML =
-      options.visitor && s
-        ? '<strong>' +
-          escape(s.name) +
-          '</strong><p>' +
-          escape(s.note) +
-          '</p>' +
-          (s.type === 'Birding' && s.targets.length
-            ? '<span class="target-star">★</span> ' + s.targets.map(escape).join(', ')
-            : '')
-        : '';
+    // Review shows a stop's details inline in the itinerary.
+    $('visitor-details').innerHTML = '';
     $('editor').hidden = !s && !bulk;
     $('detail-split').hidden = !s && !bulk;
     renderSelectionStats();
@@ -1452,20 +1840,42 @@ export function mountWorkspace(root, model, options) {
     $('species-filters').hidden = recorded;
     $('expected-summary').hidden = recorded;
     if (recorded) {
-      let codes = planned
-        ? data.taxa
-            .filter((t) => (stop ? [stop] : stops).some((s) => s.targets.includes(t.name)))
-            .map((t) => t.code)
-        : [...a.counts.keys()];
+      const r = review(),
+        scopeStops = stop ? [stop] : stops;
+      const targetStops = new Map();
+      for (const s of scopeStops)
+        for (const name of s.type === 'Birding' ? s.targets : []) {
+          const code = targetCode(name);
+          targetStops.set(code, [...(targetStops.get(code) || []), s]);
+        }
+      // A target is seen if any of its stops (or, trip-wide, any checklist) has it.
+      const outcome = (code) => {
+        const outcomes = (targetStops.get(code) || []).map((s) =>
+          targetOutcome({
+            code,
+            stopCodes: new Set((r.byStop.get(s.id) || []).flatMap((c) => Object.keys(c.species))),
+            tripCodes: r.codes,
+            past: temporal(s) === 'past',
+          }),
+        );
+        if (!stop && r.codes.has(code)) return 'seen';
+        return ['seen', 'elsewhere', 'pending', 'missed'].find((o) => outcomes.includes(o));
+      };
+      const unique = stop ? onlyHere(a.lists, r.lists) : new Set();
+      let codes = [...new Set([...(planned ? [] : a.counts.keys()), ...targetStops.keys()])];
       if (!planned && !stop && stage() === 'after' && synced)
         codes = [...new Set([...codes, ...data.reportTaxa.map((t) => t.speciesCode)])];
       const items = codes
         .map((code) => taxa.get(code))
         .filter(Boolean)
-        .sort((a, b) => a.name.localeCompare(b.name));
+        .sort(
+          (a, b) =>
+            Number(targetStops.has(b.code)) - Number(targetStops.has(a.code)) ||
+            a.name.localeCompare(b.name),
+        );
       $('species-columns').innerHTML =
-        '<tr><th>Species</th><th class="num">' +
-        (planned ? 'Interest' : 'Individuals / lists') +
+        '<tr><th class="review-mark" title="Species of interest"><i class="bi bi-star-fill target-star" aria-label="Species of interest"></i></th><th>Species</th><th class="num">' +
+        (planned ? '' : 'Individuals / lists') +
         '</th></tr>';
       $('species-rows').innerHTML = items
         .map((t) => {
@@ -1473,9 +1883,24 @@ export function mountWorkspace(root, model, options) {
             total =
               !stop && stage() === 'after'
                 ? data.reportTaxa.find((r) => r.speciesCode === t.code)
-                : null;
+                : null,
+            mark = targetStops.has(t.code) ? outcome(t.code) : '';
           return (
-            '<tr><td><strong>' +
+            '<tr class="' +
+            (mark ? 'target-row ' + mark : '') +
+            '"><td class="review-mark">' +
+            (mark
+              ? '<i class="bi ' +
+                outcomeIcons[mark][0] +
+                '" title="' +
+                outcomeIcons[mark][1] +
+                '" aria-label="' +
+                outcomeIcons[mark][1] +
+                '"></i>'
+              : unique.has(t.code)
+                ? '<i class="bi bi-stars only-here" title="Only here on this trip" aria-label="Only here on this trip"></i>'
+                : '') +
+            '</td><td><strong>' +
             escape(t.name) +
             '</strong><span class="latin"> ' +
             escape(t.latin) +
@@ -1483,7 +1908,7 @@ export function mountWorkspace(root, model, options) {
             renderSpeciesLinks(t) +
             '</td><td class="num">' +
             (planned
-              ? '<i class="bi bi-star-fill target-star"></i>'
+              ? ''
               : total
                 ? (total.numIndividuals || 'uncounted') + ' / ' + total.numChecklists
                 : v
@@ -1493,6 +1918,9 @@ export function mountWorkspace(root, model, options) {
           );
         })
         .join('');
+      const found = [...targetStops.keys()].filter((code) =>
+        ['seen', ...(stop ? [] : ['elsewhere'])].includes(outcome(code)),
+      ).length;
       $('species-evidence').textContent =
         items.length +
         ' taxa' +
@@ -1501,10 +1929,12 @@ export function mountWorkspace(root, model, options) {
           : ' · ' +
             a.lists.length +
             ' checklists' +
+            (targetStops.size ? ' · ' + found + '/' + targetStops.size + ' targets' : '') +
             (a.missing ? ' · incomplete species details' : ''));
-      $('report-status').textContent = planned
-        ? ''
-        : 'Individuals are summed across checklists, not unique birds.';
+      // The filter bar holding species-evidence is hidden in review; summarise under the table.
+      $('report-status').textContent =
+        $('species-evidence').textContent +
+        (planned ? '' : '. Individuals are summed across checklists, not unique birds.');
       return;
     }
     const all = planningSpecies(stop),
@@ -1818,9 +2248,15 @@ export function mountWorkspace(root, model, options) {
     renderReportSummary();
   }
   function renderAccess() {
-    $('settings-dialog')
-      .querySelectorAll('.edit-only')
-      .forEach((el) => (el.hidden = !writable()));
+    // Dialogs sit outside the layout that carries the preview class.
+    for (const id of ['settings-dialog', 'key-dialog']) {
+      $(id)
+        .querySelectorAll('.edit-only')
+        .forEach((el) => (el.hidden = !writable()));
+      $(id)
+        .querySelectorAll('.review-only')
+        .forEach((el) => (el.hidden = writable()));
+    }
     for (const el of [$('workspace-layout')]) {
       el.classList.toggle('visitor', options.visitor);
       el.classList.toggle('invited', options.invited);
@@ -2045,9 +2481,14 @@ export function mountWorkspace(root, model, options) {
       ]),
     );
     const areas = selectionAreas(),
-      lists = reportChecklists().filter(
-        (c) => (!selected && !checked.size) || areas.some((s) => memberships.get(s.id)?.has(c.id)),
-      ),
+      lists = !writable()
+        ? active()
+          ? review().byStop.get(selected) || []
+          : reportChecklists()
+        : reportChecklists().filter(
+            (c) =>
+              (!selected && !checked.size) || areas.some((s) => memberships.get(s.id)?.has(c.id)),
+          ),
       seen = new Set(
         lists
           .flatMap((c) => Object.keys(c.species))
@@ -2079,7 +2520,7 @@ export function mountWorkspace(root, model, options) {
               : '')) +
         '</span></div>'
       : '';
-    $('selection-stats').hidden = preview || (!writable() && !lists.length);
+    $('selection-stats').hidden = !writable();
     $('comment-feedback').textContent = '';
     $('copy-comments').disabled = $('download-comments').disabled = !commentEntries.length;
   }
@@ -2422,10 +2863,7 @@ export function mountWorkspace(root, model, options) {
       if (id === 'interest-details' && mode === 'default') field.open = true;
     }
     $('selection-stats').hidden =
-      preview ||
-      inline ||
-      (active() && active().type !== 'Birding') ||
-      (!writable() && !aggregation(active()).lists.length);
+      !writable() || inline || (active() && active().type !== 'Birding');
     if (active() && active().type !== 'Birding') {
       $('datetime-field').hidden = false;
       $('default-timing').append($('datetime-field'));

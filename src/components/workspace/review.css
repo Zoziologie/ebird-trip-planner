@@ -1,0 +1,355 @@
+/* Review (preview and visitors): the itinerary reads as a timeline. Blue is what was done
+   (report checklists and the line travelled between them), dashed teal is the plan ahead,
+   amber marks now and the selection. */
+.trip-workspace-ui {
+  --rail: 73px;
+  --done: #3476a6;
+  --done-soft: #3476a666;
+  --ahead: #386d7080;
+  --seen: #1f7a4d;
+  --missed: #b0473b;
+}
+
+.trip-workspace-ui .review-summary {
+  padding: 0 14px 12px;
+}
+.trip-workspace-ui .preview .review-summary:empty {
+  display: none;
+}
+.trip-workspace-ui .review-when {
+  font:
+    600 15px/1.3 Georgia,
+    serif;
+  color: #24393a;
+  margin-bottom: 7px;
+}
+.trip-workspace-ui .review-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.trip-workspace-ui .review-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.trip-workspace-ui .review-stat b {
+  color: #24393a;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Day headers */
+.trip-workspace-ui .review-day .day {
+  align-items: center;
+  background: #f4f6f4ee;
+  backdrop-filter: blur(4px);
+}
+.trip-workspace-ui .review-day .day strong {
+  color: #24393a;
+  font-weight: 600;
+}
+.trip-workspace-ui .day-number {
+  color: var(--green);
+  font-weight: 700;
+  margin-right: 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 10px;
+}
+
+/* The rail through every row */
+.trip-workspace-ui .review-row,
+.trip-workspace-ui .checklist-row,
+.trip-workspace-ui .review-details,
+.trip-workspace-ui .now-marker {
+  position: relative;
+}
+.trip-workspace-ui .review-row::before,
+.trip-workspace-ui .checklist-row::before,
+.trip-workspace-ui .review-details::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--rail) - 1px);
+  border-left: 2px solid var(--done-soft);
+}
+.trip-workspace-ui .review-row.future::before,
+.trip-workspace-ui .review-row.future + .review-details::before {
+  border-left: 2px dashed var(--ahead);
+}
+.trip-workspace-ui .review-day:first-child .review-row:first-of-type::before {
+  top: 50%;
+}
+
+/* Stops */
+.trip-workspace-ui .preview .review-row {
+  min-height: 40px;
+  padding: 0 12px;
+}
+.trip-workspace-ui .preview .review-row .stop-button {
+  gap: 8px !important;
+  padding: 6px 0 !important;
+}
+.trip-workspace-ui .review-row time,
+.trip-workspace-ui .checklist-row time {
+  width: 38px;
+  min-width: 38px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.trip-workspace-ui .review-row .stop-symbol {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+}
+.trip-workspace-ui .review-row.unvisited .stop-symbol:not(.selected) {
+  opacity: 0.5;
+}
+.trip-workspace-ui .review-row.unvisited .stop-text strong {
+  color: var(--muted);
+  font-weight: 450;
+}
+.trip-workspace-ui .review-row .stop-text {
+  flex: 1;
+}
+.trip-workspace-ui .review-row .stop-text strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.trip-workspace-ui .stop-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #fbf4e4;
+  color: #7a5a17;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Checklists on the rail */
+.trip-workspace-ui .checklist-row {
+  display: flex;
+  align-items: center;
+  padding: 0 12px 0 15px;
+}
+.trip-workspace-ui .checklist-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  border: 0 !important;
+  background: transparent !important;
+  padding: 3px 0 !important;
+  text-align: left;
+  font-size: 11.5px;
+}
+.trip-workspace-ui .checklist-pin {
+  width: 25px;
+  height: 17px;
+  object-fit: contain;
+  position: relative;
+  z-index: 1;
+  filter: drop-shadow(0 0 1.5px white) drop-shadow(0 0 1px white);
+}
+.trip-workspace-ui .checklist-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #2e4f66;
+}
+.trip-workspace-ui .checklist-button:hover .checklist-name {
+  color: var(--done);
+  text-decoration: underline;
+}
+.trip-workspace-ui .off-plan-tag {
+  flex-shrink: 0;
+  font-style: normal;
+  font-size: 9.5px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 5px;
+}
+.trip-workspace-ui .checklist-count {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.trip-workspace-ui .checklist-link {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  text-decoration: none;
+}
+.trip-workspace-ui .checklist-link:hover {
+  background: var(--tint);
+  color: var(--done);
+}
+
+/* Now */
+.trip-workspace-ui .now-marker {
+  height: 22px;
+  display: flex;
+  align-items: center;
+}
+.trip-workspace-ui .now-marker::before {
+  content: '';
+  position: absolute;
+  left: calc(var(--rail) - 4px);
+  right: 12px;
+  border-top: 2px solid var(--selected);
+}
+.trip-workspace-ui .now-marker span {
+  position: relative;
+  margin-left: 10px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--selected);
+  color: white;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+/* Selected stop details */
+.trip-workspace-ui .review-details {
+  padding: 2px 14px 12px calc(var(--rail) + 22px);
+  background: var(--tint);
+  font-size: 12px;
+}
+.trip-workspace-ui .target-outcomes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.trip-workspace-ui .target-outcomes li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: white;
+  border: 1px solid var(--line);
+}
+.trip-workspace-ui .target-outcomes .seen {
+  color: var(--seen);
+  border-color: #b9dcc7;
+  background: #eef8f1;
+}
+.trip-workspace-ui .target-outcomes .elsewhere {
+  color: var(--done);
+  border-color: #c4d8e8;
+}
+.trip-workspace-ui .target-outcomes .missed {
+  color: var(--missed);
+  border-color: #ecc9c4;
+  background: #fcf3f1;
+}
+.trip-workspace-ui .target-outcomes .pending {
+  color: #7a5a17;
+  border-color: #ecdcb4;
+}
+.trip-workspace-ui .review-highlights {
+  margin: 0 0 8px;
+  color: #3c4a4b;
+}
+.trip-workspace-ui .review-highlights i {
+  color: #d39a20;
+}
+.trip-workspace-ui .review-highlights span {
+  color: var(--muted);
+}
+.trip-workspace-ui .review-note {
+  margin: 0 0 8px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.trip-workspace-ui .review-species {
+  border: 0 !important;
+  background: none !important;
+  padding: 0 !important;
+  color: var(--green);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.trip-workspace-ui .review-species:hover {
+  text-decoration: underline;
+}
+
+/* Map markers: past stops without a checklist recede behind the travelled line. */
+.trip-workspace-ui .mapboxgl-marker.stop-symbol.faded {
+  opacity: 0.45;
+  box-shadow: none;
+}
+.trip-workspace-ui .mapboxgl-marker.stop-symbol.faded:hover {
+  opacity: 1;
+}
+
+/* Species table in review */
+.trip-workspace-ui #species-panel .review-mark {
+  width: 28px;
+  text-align: center;
+  padding-right: 0;
+}
+.trip-workspace-ui #species-panel .review-mark i {
+  font-size: 13px;
+}
+.trip-workspace-ui #species-panel .seen .review-mark i {
+  color: var(--seen);
+}
+.trip-workspace-ui #species-panel .elsewhere .review-mark i {
+  color: var(--done);
+}
+.trip-workspace-ui #species-panel .missed .review-mark i {
+  color: var(--missed);
+}
+.trip-workspace-ui #species-panel .missed strong {
+  color: var(--muted);
+  font-weight: 500;
+}
+.trip-workspace-ui #species-panel .pending .review-mark i,
+.trip-workspace-ui #species-panel .only-here {
+  color: #d39a20;
+}
+
+/* Map key */
+.trip-workspace-ui .line-swatch {
+  display: inline-block;
+  width: 28px;
+  border-top: 3px solid var(--done);
+}
+.trip-workspace-ui .line-swatch.planned {
+  border-top: 2px dashed var(--green);
+}
+.trip-workspace-ui #species-panel:not(.planning) td:nth-child(2) {
+  text-align: left;
+  width: 100%;
+}
