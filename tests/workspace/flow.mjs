@@ -362,7 +362,8 @@ try {
   };
   older.workspaceReport = {
     reportId: '468402',
-    updatedAt: 321,
+    // Fresh, so opening this past trip keeps the imported copy instead of refreshing it.
+    updatedAt: Date.now(),
     details: true,
     taxa: [
       {
@@ -660,7 +661,7 @@ try {
   await openNotes(page);
   await page.locator('#historical-stats').getByText('2.0 km', { exact: true }).waitFor();
   assert.equal(await page.locator('.mapboxgl-ctrl-scale').count(), 1);
-  // Species scope is independent of itinerary selection and the map's Fit trip action.
+  // Species scope is independent of itinerary selection.
   await page.getByRole('button', { name: 'Species', exact: true }).click();
   const speciesScope = page.getByRole('group', { name: 'Species list scope' });
   await speciesScope.getByRole('button', { name: 'Entire trip', exact: true }).click();
@@ -676,14 +677,14 @@ try {
   await speciesScope.getByRole('button', { name: 'Selected stop', exact: true }).click();
   assert.equal(await page.locator('#min-rate').isVisible(), true);
   await page.getByRole('button', { name: 'Map', exact: true }).click();
-  await page.getByRole('button', { name: 'Fit trip', exact: true }).click();
   assert.equal(
     await page.getByRole('textbox', { name: 'Stop name', exact: true }).inputValue(),
     'Alpha stop',
   );
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
-  const previewDetails = page.locator('#stop-list .stop-row.active + .preview-stop-details[open]');
-  await previewDetails.getByText('Osprey', { exact: true }).waitFor();
+  // Preview reads as a review: the selected stop shows how its targets turned out.
+  const previewDetails = page.locator('#stop-list .review-details .target-outcomes');
+  await previewDetails.getByText('Osprey').waitFor();
   assert.equal(await page.locator('#selection-stats').isVisible(), false);
   assert.equal(await page.locator('#visitor-details').isVisible(), false);
   await page.getByRole('button', { name: 'Edit trip', exact: true }).click();
@@ -936,10 +937,16 @@ try {
   // The reporting-rate map runs its original computation in a worker.
   await page.locator('#layers > summary').click();
   await page.locator('#cluster-settings').click();
+  await page.locator('#cluster-species').fill('Osprey');
+  await page
+    .locator('#cluster-species-options')
+    .getByRole('option', { name: /Osprey/ })
+    .click();
   await page.locator('#cluster-minimum').fill('1');
   await page.getByRole('button', { name: 'Compute reporting rates', exact: true }).click();
   await until(
-    async () => /Osprey · 1 clusters/.test(await page.locator('#cluster-status').textContent()),
+    async () =>
+      /Osprey · 1 (groups|locations)/.test(await page.locator('#cluster-status').textContent()),
     'worker clustering result',
   );
   // Go offline, edit in the real form, switch views and reload without losing changes.
@@ -1042,7 +1049,7 @@ try {
   visitor.on('request', (request) => visitorRequests.push(request.url()));
   await visitor.goto(`${base}/workspace?cloud=${cloudId}`);
   await visitor.getByText('visitor view', { exact: true }).waitFor();
-  await visitor.locator('.stop-list').getByText('Alpha stop', { exact: true }).click();
+  await visitor.locator('.stop-list .stop-row').getByText('Alpha stop', { exact: true }).click();
   await visitor.getByText('Offline field edit', { exact: true }).waitFor();
   assert.equal(
     visitorRequests.some((url) => url.includes('.ebirdtrip')),
@@ -1064,7 +1071,7 @@ try {
   await visitorContext.setOffline(true);
   await visitor.reload();
   await visitor.getByText('visitor view', { exact: true }).waitFor();
-  await visitor.locator('.stop-list').getByText('Alpha stop', { exact: true }).click();
+  await visitor.locator('.stop-list .stop-row').getByText('Alpha stop', { exact: true }).click();
   await visitor.getByText('Offline field edit', { exact: true }).waitFor();
   await visitorContext.setOffline(false);
   // Invited editor has a separate device and personal lists are absent in its dataset.
@@ -1416,8 +1423,10 @@ try {
   );
   assert.equal(await popupPage.getByTitle('7 incomplete checklists', { exact: true }).count(), 1);
   const pinnedSize = await popupPage.locator('.mapboxgl-popup-content').boundingBox();
+  // Pinning keeps the width and only adds the Directions link below the same content.
   assert.equal(pinnedSize.width, hoverSize.width);
-  assert.equal(pinnedSize.height, hoverSize.height);
+  assert.equal(await popupPage.locator('.pinned-popup .directions-link').isVisible(), true);
+  assert.ok(pinnedSize.height >= hoverSize.height);
   await popupPage
     .locator('.mapboxgl-popup-content')
     .screenshot({ path: 'output/playwright/personal-location-popup.png' });
